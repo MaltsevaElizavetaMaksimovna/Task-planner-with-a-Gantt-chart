@@ -1,262 +1,992 @@
 "use client";
 
-import { useState } from "react";
-import { Gantt, Task as GanttTask, ViewMode } from "gantt-task-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Gantt, Task, ViewMode } from "gantt-task-react";
 import "gantt-task-react/dist/index.css";
-import { addDays, isWeekend, format } from "date-fns"; 
-import { ru } from "date-fns/locale";
-import { LayoutDashboard, User, CheckCircle2, AlertCircle, CalendarDays, Clock, Play, Plus } from "lucide-react";
+import {
+  AlertTriangle,
+  Calendar as CalendarIcon,
+  CheckCircle2,
+  Clock,
+  CopyPlus,
+  History,
+  ListTodo,
+  Lock,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  UserCheck,
+} from "lucide-react";
+import { parseISO } from "date-fns";
+import type {
+  AuditLogEntry,
+  ProjectCalendar,
+  ProjectTemplate,
+  Role,
+  TaskItem,
+  TaskStatus,
+  WarningItem,
+} from "@/lib/types";
 
-type Task = {
+interface UserDto {
   id: string;
-  title: string;
-  duration: number;
-  startDate: string;
-  dependsOn: string | null;
-  endDate: string;
-  assignee: string;
-  status: string;
+  name: string;
+  role: Role;
+}
+
+interface ProjectDto {
+  id: string;
+  name: string;
+  calendarId: string;
+  directorId: string;
+  tasks: TaskItem[];
+  auditLog: AuditLogEntry[];
+  warnings?: WarningItem[];
+}
+
+interface MyTaskDto extends TaskItem {
+  projectName: string;
+}
+
+const STATUS_LABELS: Record<TaskStatus, string> = {
+  planned: "Запланирована",
+  in_progress: "В работе",
+  pending_review: "На проверке",
+  done: "Выполнено",
 };
 
-const addWorkdays = (startDate: Date, days: number) => {
-  let currentDate = new Date(startDate);
-  let addedDays = 0;
-  while (addedDays < days) {
-    currentDate = addDays(currentDate, 1);
-    if (!isWeekend(currentDate)) addedDays++;
-  }
-  return currentDate;
+const ROLE_LABELS: Record<Role, string> = {
+  director: "Руководитель",
+  creator: "Создатель задач",
+  executor: "Исполнитель",
 };
 
-export default function Home() {
-  const [tasks, setTasks] = useState<Task[]>([]);
+export default function HomePage() {
+  const [projects, setProjects] = useState<ProjectDto[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>("");
+  const [users, setUsers] = useState<UserDto[]>([]);
+  const [currentUserId, setCurrentUserId] = useState<string>("fadeev");
+  const [calendars, setCalendars] = useState<ProjectCalendar[]>([]);
+  const [templates, setTemplates] = useState<ProjectTemplate[]>([]);
+  const [myTasks, setMyTasks] = useState<MyTaskDto[]>([]);
+
+  const [activeTab, setActiveTab] = useState<"gantt" | "my_tasks" | "calendar" | "audit">("gantt");
+  const [viewMode, setViewMode] = useState<ViewMode>(ViewMode.Day);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [busy, setBusy] = useState<boolean>(false);
+  const [bannerError, setBannerError] = useState<string | null>(null);
+  const [bannerInfo, setBannerInfo] = useState<string | null>(null);
+
+  // Форма создания задачи
   const [title, setTitle] = useState("");
-  const [duration, setDuration] = useState("");
-  const [startDate, setStartDate] = useState("");
-  const [dependsOn, setDependsOn] = useState("");
-  const [assignee, setAssignee] = useState("Иванов");
-  
-  const [warning, setWarning] = useState<string | null>(null);
-  const [currentTab, setCurrentTab] = useState("all");
+  const [track, setTrack] = useState("backend");
+  const [durationWorkdays, setDurationWorkdays] = useState<number>(5);
+  const [startDate, setStartDate] = useState("2026-12-14");
+  const [assigneeId, setAssigneeId] = useState("petrov");
+  const [isCritical, setIsCritical] = useState(false);
+  const [hardDeadline, setHardDeadline] = useState("");
+  const [selectedDeps, setSelectedDeps] = useState<string[]>([]);
 
-  const handleAddTask = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title || !duration || !startDate) return;
+  // Форма разворачивания шаблона
+  const [tplId, setTplId] = useState("tpl-conference");
+  const [tplProjectName, setTplProjectName] = useState("Конференция Осень 2027");
+  const [tplStartDate, setTplStartDate] = useState("2027-09-01");
 
-    const start = new Date(startDate);
-    const end = addWorkdays(start, Number(duration));
-    
-    const newTask: Task = {
-      id: crypto.randomUUID(),
-      title,
-      duration: Number(duration),
-      startDate,
-      dependsOn: dependsOn || null,
-      endDate: format(end, 'yyyy-MM-dd'),
-      assignee,
-      status: "В работе"
-    };
-
-    setTasks([...tasks, newTask]);
-    setTitle(""); setDuration(""); setStartDate(""); setDependsOn("");
-    setWarning(null);
-  };
-
-  const recalculate = () => {
-    let updatedTasks = [...tasks];
-    let hasChanged = false;
-    let cascadeWarning = "";
-
-    for (let i = 0; i < updatedTasks.length; i++) {
-      for (let j = 0; j < updatedTasks.length; j++) {
-        const task = updatedTasks[j];
-        if (!task.dependsOn) continue;
-        const parent = updatedTasks.find(t => t.id === task.dependsOn);
-        if (!parent) continue;
-
-        if (new Date(task.startDate) < new Date(parent.endDate)) {
-          hasChanged = true;
-          const newStart = new Date(parent.endDate);
-          const realStart = addDays(newStart, 1); 
-          const newEnd = addWorkdays(realStart, task.duration);
-
-          cascadeWarning = `Сдвиг задачи «${parent.title}» сдвинул задачу «${task.title}» на ${format(realStart, 'd MMMM', { locale: ru })}.`;
-
-          updatedTasks[j] = {
-            ...task,
-            startDate: format(realStart, 'yyyy-MM-dd'),
-            endDate: format(newEnd, 'yyyy-MM-dd'),
-          };
+  const loadData = useCallback(
+    async (keepProjectId?: string) => {
+      try {
+        setLoading(true);
+        const res = await fetch(`/api/projects?assigneeId=${encodeURIComponent(currentUserId)}`, {
+          cache: "no-store",
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || "Не удалось загрузить проекты");
         }
+
+        const loadedProjects: ProjectDto[] = data.projects ?? [];
+        setProjects(loadedProjects);
+        setUsers(data.users ?? []);
+        setCalendars(data.calendars ?? []);
+        setTemplates(data.templates ?? []);
+        setMyTasks(data.myTasks ?? []);
+
+        const targetId = keepProjectId || selectedProjectId;
+        if (loadedProjects.length > 0) {
+          const exists = loadedProjects.some((p) => p.id === targetId);
+          setSelectedProjectId(exists ? targetId : loadedProjects[0].id);
+        }
+      } catch (e) {
+        setBannerError(e instanceof Error ? e.message : "Ошибка загрузки");
+      } finally {
+        setLoading(false);
       }
+    },
+    [currentUserId, selectedProjectId]
+  );
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const currentProject = useMemo(
+    () => projects.find((p) => p.id === selectedProjectId) ?? projects[0],
+    [projects, selectedProjectId]
+  );
+
+  const currentUser = useMemo(
+    () => users.find((u) => u.id === currentUserId),
+    [users, currentUserId]
+  );
+
+  const activeCalendar = useMemo(
+    () => calendars.find((c) => c.id === currentProject?.calendarId) ?? calendars[0],
+    [calendars, currentProject]
+  );
+
+  const userNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    users.forEach((u) => map.set(u.id, u.name));
+    return map;
+  }, [users]);
+
+  const ganttTasks: Task[] = useMemo(() => {
+    if (!currentProject || currentProject.tasks.length === 0) return [];
+    return currentProject.tasks.map((t) => {
+      const start = parseISO(t.startDate);
+      const end = parseISO(t.endDate);
+      // gantt-task-react требует end >= start
+      const safeEnd = end <= start ? new Date(start.getTime() + 24 * 60 * 60 * 1000) : end;
+
+      const progress =
+        t.status === "done"
+          ? 100
+          : t.status === "pending_review"
+            ? 85
+            : t.status === "in_progress"
+              ? 45
+              : 0;
+
+      const barColor =
+        t.status === "done"
+          ? "#16a34a"
+          : t.isCritical
+            ? "#dc2626"
+            : t.status === "pending_review"
+              ? "#d97706"
+              : "#2563eb";
+
+      return {
+        id: t.id,
+        name: `${t.isCritical ? "★ " : ""}${t.title}`,
+        start,
+        end: safeEnd,
+        progress,
+        type: "task",
+        dependencies: t.dependencies.map((d) => d.predecessorId),
+        styles: {
+          backgroundColor: barColor,
+          backgroundSelectedColor: barColor,
+          progressColor: "#0f172a",
+          progressSelectedColor: "#0f172a",
+        },
+      };
+    });
+  }, [currentProject]);
+
+  async function handleCreateTask(e: React.FormEvent) {
+    e.preventDefault();
+    if (!currentProject || !title.trim()) return;
+
+    setBusy(true);
+    setBannerError(null);
+    setBannerInfo(null);
+    try {
+      const res = await fetch(`/api/projects/${currentProject.id}/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title,
+          track,
+          durationWorkdays: Number(durationWorkdays),
+          startDate,
+          assigneeId,
+          isCritical,
+          hardDeadline: hardDeadline || undefined,
+          dependencyIds: selectedDeps,
+          actorId: currentUserId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Ошибка при добавлении задачи");
+
+      setTitle("");
+      setHardDeadline("");
+      setSelectedDeps([]);
+      setBannerInfo("Задача добавлена, график и зависимости пересчитаны.");
+      await loadData(currentProject.id);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Ошибка создания задачи");
+    } finally {
+      setBusy(false);
     }
+  }
 
-    setTasks(updatedTasks);
-    setWarning(hasChanged ? cascadeWarning : "Все сроки в порядке, сдвигов нет.");
-  };
+  async function handleShiftTaskStart(taskId: string, newStartDate: string) {
+    if (!currentProject || !newStartDate) return;
+    setBusy(true);
+    setBannerError(null);
+    setBannerInfo(null);
+    try {
+      const res = await fetch(`/api/projects/${currentProject.id}/tasks`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          taskId,
+          startDate: newStartDate,
+          actorId: currentUserId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Ошибка пересчёта");
 
-  const markAsDone = (id: string) => {
-    setTasks(tasks.map(t => t.id === id ? { ...t, status: "Выполнено" } : t));
-  };
+      setBannerInfo(
+        `Каскадный пересчёт выполнен. Сдвинуто задач: ${data.shiftedCount ?? 0}.`
+      );
+      await loadData(currentProject.id);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Ошибка сдвига");
+    } finally {
+      setBusy(false);
+    }
+  }
 
-  const filteredTasks = currentTab === "all" 
-    ? tasks 
-    : tasks.filter(t => t.assignee === currentTab);
+  async function handleStatusChange(projectId: string, taskId: string, nextStatus: TaskStatus) {
+    setBusy(true);
+    setBannerError(null);
+    setBannerInfo(null);
+    try {
+      const res = await fetch(`/api/projects/${projectId}/tasks/${taskId}/status`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: nextStatus,
+          actorId: currentUserId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Недостаточно прав для смены статуса");
 
-  const ganttTasks: GanttTask[] = filteredTasks.map(t => {
-    const parentIndex = filteredTasks.findIndex(x => x.id === t.dependsOn);
-    const dependencies = parentIndex !== -1 ? [filteredTasks[parentIndex].id] : [];
+      setBannerInfo(`Статус обновлён: ${STATUS_LABELS[nextStatus]}.`);
+      await loadData(projectId);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Ошибка смены статуса");
+    } finally {
+      setBusy(false);
+    }
+  }
 
-    return {
-      id: t.id,
-      name: t.title,
-      start: new Date(t.startDate),
-      end: new Date(t.endDate),
-      dependencies: dependencies,
-      type: "task",
-      progress: t.status === "Выполнено" ? 100 : 0,
-      isDisabled: true,
-      styles: { 
-        progressColor: t.status === "Выполнено" ? "#94a3b8" : "#10b981", 
-        backgroundColor: t.status === "Выполнено" ? "#e2e8f0" : "#a7f3d0" 
-      }
-    };
-  });
+  async function handleInstantiateTemplate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!tplProjectName.trim() || !tplStartDate) return;
+
+    setBusy(true);
+    setBannerError(null);
+    setBannerInfo(null);
+    try {
+      const res = await fetch("/api/templates/instantiate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          templateId: tplId,
+          projectName: tplProjectName,
+          startDate: tplStartDate,
+          actorId: currentUserId,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Ошибка разворачивания шаблона");
+
+      setBannerInfo(`Создан новый проект «${data.project.name}» по шаблону.`);
+      await loadData(data.project.id);
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Ошибка шаблона");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function toggleDependency(depId: string) {
+    setSelectedDeps((prev) =>
+      prev.includes(depId) ? prev.filter((id) => id !== depId) : [...prev, depId]
+    );
+  }
 
   return (
-    <div className="flex h-screen bg-slate-50 text-slate-800 font-sans">
-      
-      {/* БОКОВАЯ ПАНЕЛЬ */}
-      <aside className="w-64 bg-white border-r border-slate-200 flex flex-col shadow-sm z-10">
-        <div className="p-6 border-b border-slate-100 flex items-center gap-3">
-          <div className="bg-emerald-500 p-2 rounded-lg text-white">
-            <CalendarDays size={24} />
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      {/* Верхняя панель управления */}
+      <header className="border-b border-slate-200 bg-white px-6 py-4 shadow-xs">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
+          <div>
+            <h1 className="text-xl font-bold tracking-tight text-slate-900">
+              Планировщик проектов и диаграмма Ганта
+            </h1>
+            <p className="text-xs text-slate-500">
+              Каскадные зависимости N→1, производственный календарь, критические сроки и контроль ролей
+            </p>
           </div>
-          <h1 className="text-xl font-bold text-slate-900">Gantt Planner</h1>
-        </div>
-        
-        <nav className="flex-1 p-4 space-y-2">
-          <button onClick={() => setCurrentTab("all")} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-colors ${currentTab === "all" ? "bg-emerald-50 text-emerald-700 font-semibold" : "text-slate-600 hover:bg-slate-100"}`}>
-            <LayoutDashboard size={20} /> Все задачи
-          </button>
-          <button onClick={() => setCurrentTab("Иванов")} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-colors ${currentTab === "Иванов" ? "bg-emerald-50 text-emerald-700 font-semibold" : "text-slate-600 hover:bg-slate-100"}`}>
-            <User size={20} /> Мои задачи (Иванов)
-          </button>
-          <button onClick={() => setCurrentTab("Петров")} className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl transition-colors ${currentTab === "Петров" ? "bg-emerald-50 text-emerald-700 font-semibold" : "text-slate-600 hover:bg-slate-100"}`}>
-            <User size={20} /> Мои задачи (Петров)
-          </button>
-        </nav>
-      </aside>
 
-      {/* ОСНОВНОЙ КОНТЕНТ */}
-      <main className="flex-1 overflow-y-auto p-8">
-        <div className="max-w-6xl mx-auto space-y-6">
-          
-          <header className="flex justify-between items-end mb-8">
-            <div>
-              <h2 className="text-3xl font-bold text-slate-900 tracking-tight">Управление проектом</h2>
-              <p className="text-slate-500 mt-1">Диаграмма Ганта и контроль зависимостей</p>
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Выбор проекта */}
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-medium text-slate-500">Проект:</span>
+              <select
+                value={currentProject?.id ?? ""}
+                onChange={(e) => setSelectedProjectId(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium"
+              >
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
             </div>
-            <button onClick={recalculate} className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-medium shadow-sm flex items-center gap-2 transition-all">
-              <Play size={18} /> Пересчитать сроки
-            </button>
-          </header>
 
-          {/* ПРЕДУПРЕЖДЕНИЕ */}
-          {warning && (
-            <div className={`p-4 rounded-xl flex items-start gap-3 border ${warning.includes("Сдвиг") ? "bg-amber-50 border-amber-200 text-amber-800" : "bg-emerald-50 border-emerald-200 text-emerald-800"}`}>
-              {warning.includes("Сдвиг") ? <AlertCircle size={24} className="shrink-0 mt-0.5" /> : <CheckCircle2 size={24} className="shrink-0 mt-0.5" />}
-              <div>
-                <h3 className="font-semibold">{warning.includes("Сдвиг") ? "Обнаружен каскадный сдвиг" : "Успех"}</h3>
-                <p className="text-sm mt-1">{warning}</p>
-              </div>
+            {/* Выбор текущего пользователя (проверка прав) */}
+            <div className="flex items-center gap-2 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5">
+              <UserCheck className="h-4 w-4 text-indigo-600" />
+              <span className="text-xs font-medium text-indigo-900">Вы вошли как:</span>
+              <select
+                value={currentUserId}
+                onChange={(e) => setCurrentUserId(e.target.value)}
+                className="bg-transparent text-sm font-semibold text-indigo-950 focus:outline-none"
+              >
+                {users.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} [{ROLE_LABELS[u.role]}]
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              onClick={() => loadData(currentProject?.id)}
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium hover:bg-slate-100 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+              Обновить
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-7xl space-y-6 px-6 py-6">
+        {/* Уведомления об ошибках / успехе */}
+        {bannerError && (
+          <div className="flex items-center gap-2 rounded-lg border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
+            <ShieldAlert className="h-5 w-5 shrink-0 text-red-600" />
+            <span>{bannerError}</span>
+          </div>
+        )}
+        {bannerInfo && (
+          <div className="flex items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+            <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
+            <span>{bannerInfo}</span>
+          </div>
+        )}
+
+        {/* Упреждающие предупреждения по срокам и критическим задачам */}
+        {currentProject?.warnings && currentProject.warnings.length > 0 && (
+          <section className="rounded-xl border border-amber-300 bg-amber-50/80 p-4">
+            <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-amber-950">
+              <AlertTriangle className="h-4 w-4 text-amber-600" />
+              Упреждающие сигналы и контроль критических сроков ({currentProject.warnings.length})
+            </div>
+            <ul className="space-y-1.5 text-xs">
+              {currentProject.warnings.map((w, idx) => (
+                <li
+                  key={`${w.taskId}-${w.code}-${idx}`}
+                  className={`rounded-md px-3 py-1.5 ${
+                    w.level === "critical"
+                      ? "bg-red-100 font-medium text-red-900"
+                      : "bg-amber-100/80 text-amber-950"
+                  }`}
+                >
+                  {w.message}
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {/* Навигация по вкладкам */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() => setActiveTab("gantt")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium ${
+                activeTab === "gantt"
+                  ? "bg-slate-900 text-white"
+                  : "bg-white text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              <Clock className="h-4 w-4" />
+              Диаграмма и задачи проекта
+            </button>
+
+            <button
+              onClick={() => setActiveTab("my_tasks")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium ${
+                activeTab === "my_tasks"
+                  ? "bg-slate-900 text-white"
+                  : "bg-white text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              <ListTodo className="h-4 w-4" />
+              Что назначено мне ({myTasks.length})
+            </button>
+
+            <button
+              onClick={() => setActiveTab("calendar")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium ${
+                activeTab === "calendar"
+                  ? "bg-slate-900 text-white"
+                  : "bg-white text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              <CalendarIcon className="h-4 w-4" />
+              Производственный календарь
+            </button>
+
+            <button
+              onClick={() => setActiveTab("audit")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium ${
+                activeTab === "audit"
+                  ? "bg-slate-900 text-white"
+                  : "bg-white text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              <History className="h-4 w-4" />
+              История изменений ({currentProject?.auditLog.length ?? 0})
+            </button>
+          </div>
+
+          {activeTab === "gantt" && (
+            <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1 text-xs">
+              {[
+                { label: "Дни", mode: ViewMode.Day },
+                { label: "Недели", mode: ViewMode.Week },
+                { label: "Месяцы", mode: ViewMode.Month },
+              ].map((item) => (
+                <button
+                  key={item.label}
+                  onClick={() => setViewMode(item.mode)}
+                  className={`rounded-md px-2.5 py-1 font-medium ${
+                    viewMode === item.mode
+                      ? "bg-slate-900 text-white"
+                      : "text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
             </div>
           )}
+        </div>
 
-          {/* ФОРМА ДОБАВЛЕНИЯ */}
-          <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
-            <h3 className="text-lg font-semibold mb-4 flex items-center gap-2"><Plus size={20} className="text-emerald-500"/> Добавить новую задачу</h3>
-            <form onSubmit={handleAddTask} className="grid grid-cols-1 md:grid-cols-6 gap-4 items-end">
-              <div className="md:col-span-2">
-                <label className="block text-sm font-medium text-slate-700 mb-1">Название</label>
-                <input type="text" value={title} onChange={(e) => setTitle(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-emerald-500 outline-none" placeholder="Например: Верстка сборника" />
+        {/* ВКЛАДКА 1: ГАНТ + СПИСОК ЗАДАЧ + ФОРМЫ */}
+        {activeTab === "gantt" && currentProject && (
+          <div className="space-y-6">
+            {/* Диаграмма Ганта */}
+            <div className="overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-semibold">{currentProject.name}</h2>
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full bg-blue-600" /> Обычная
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full bg-red-600" /> Критическая (не сжимается)
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full bg-amber-600" /> На проверке
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full bg-emerald-600" /> Выполнено
+                  </span>
+                </div>
               </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Раб. дней</label>
-                <input type="number" value={duration} onChange={(e) => setDuration(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-emerald-500 outline-none" placeholder="5" />
+
+              {ganttTasks.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <Gantt
+                    tasks={ganttTasks}
+                    viewMode={viewMode}
+                    locale="ru"
+                    listCellWidth="220px"
+                    columnWidth={viewMode === ViewMode.Day ? 44 : 90}
+                  />
+                </div>
+              ) : (
+                <p className="py-8 text-center text-sm text-slate-500">В проекте пока нет задач.</p>
+              )}
+            </div>
+
+            {/* Таблица задач с проверкой прав на закрытие и сдвигом сроков */}
+            <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+              <div className="border-b border-slate-200 px-4 py-3">
+                <h3 className="text-sm font-semibold">
+                  Задачи проекта (сдвиг старта автоматически пересчитывает цепочку)
+                </h3>
               </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Начало</label>
-                <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-emerald-500 outline-none text-sm" />
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-4 py-2.5 font-semibold">Задача</th>
+                      <th className="px-3 py-2.5 font-semibold">Исполнитель / Автор</th>
+                      <th className="px-3 py-2.5 font-semibold">Старт (сдвинуть)</th>
+                      <th className="px-3 py-2.5 font-semibold">Раб. дн.</th>
+                      <th className="px-3 py-2.5 font-semibold">Окончание</th>
+                      <th className="px-3 py-2.5 font-semibold">Зависит от</th>
+                      <th className="px-3 py-2.5 font-semibold">Статус и приёмка</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {currentProject.tasks.map((t) => {
+                      const canClose =
+                        currentUser?.role === "director" ||
+                        currentProject.directorId === currentUserId ||
+                        t.creatorId === currentUserId;
+
+                      const depNames = t.dependencies
+                        .map(
+                          (d) =>
+                            currentProject.tasks.find((item) => item.id === d.predecessorId)?.title ??
+                            d.predecessorId
+                        )
+                        .join(", ");
+
+                      return (
+                        <tr key={t.id} className="hover:bg-slate-50/80">
+                          <td className="px-4 py-3 font-medium">
+                            <div className="flex items-center gap-1.5">
+                              {t.isCritical && (
+                                <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700">
+                                  КРИТ.
+                                </span>
+                              )}
+                              <span>{t.title}</span>
+                            </div>
+                            {t.hardDeadline && (
+                              <div className="mt-0.5 text-[11px] text-red-600">
+                                Жёсткий дедлайн: {t.hardDeadline}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-3 text-slate-600">
+                            <div>Исп.: {userNameById.get(t.assigneeId) ?? t.assigneeId}</div>
+                            <div className="text-[11px] text-slate-400">
+                              Автор: {userNameById.get(t.creatorId) ?? t.creatorId}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3">
+                            <input
+                              type="date"
+                              value={t.startDate}
+                              disabled={busy}
+                              onChange={(e) => handleShiftTaskStart(t.id, e.target.value)}
+                              className="rounded border border-slate-300 px-2 py-1 text-xs"
+                            />
+                          </td>
+                          <td className="px-3 py-3 font-semibold">{t.durationWorkdays}</td>
+                          <td className="px-3 py-3 font-medium">{t.endDate}</td>
+                          <td className="px-3 py-3 text-slate-500">{depNames || "—"}</td>
+                          <td className="px-3 py-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                  t.status === "done"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : t.status === "pending_review"
+                                      ? "bg-amber-100 text-amber-800"
+                                      : "bg-slate-100 text-slate-700"
+                                }`}
+                              >
+                                {STATUS_LABELS[t.status]}
+                              </span>
+
+                              {t.status !== "done" && (
+                                <button
+                                  onClick={() =>
+                                    handleStatusChange(currentProject.id, t.id, "pending_review")
+                                  }
+                                  disabled={busy || t.status === "pending_review"}
+                                  className="rounded border border-amber-300 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-40"
+                                >
+                                  На проверку
+                                </button>
+                              )}
+
+                              {t.status !== "done" && (
+                                <button
+                                  onClick={() =>
+                                    handleStatusChange(currentProject.id, t.id, "done")
+                                  }
+                                  disabled={busy}
+                                  title={
+                                    canClose
+                                      ? "Закрыть задачу как выполненную"
+                                      : "Сервер отклонит: закрывать может только автор или руководитель"
+                                  }
+                                  className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+                                    canClose
+                                      ? "bg-emerald-600 text-white hover:bg-emerald-700"
+                                      : "border border-slate-300 bg-slate-100 text-slate-500"
+                                  }`}
+                                >
+                                  {!canClose && <Lock className="h-3 w-3" />}
+                                  Выполнено
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Исполнитель</label>
-                <select value={assignee} onChange={(e) => setAssignee(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-emerald-500 outline-none">
-                  <option value="Иванов">Иванов</option>
-                  <option value="Петров">Петров</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Зависит от</label>
-                <select value={dependsOn} onChange={(e) => setDependsOn(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-emerald-500 outline-none text-sm">
-                  <option value="">Нет</option>
-                  {tasks.map(t => <option key={t.id} value={t.id}>{t.title}</option>)}
-                </select>
-              </div>
-              <div className="md:col-span-6 flex justify-end mt-2">
-                <button type="submit" className="bg-slate-900 hover:bg-slate-800 text-white px-6 py-2 rounded-lg font-medium transition-colors">
-                  Создать задачу
+            </div>
+
+            {/* Нижний блок: Добавление задачи + Копирование шаблона */}
+            <div className="grid gap-6 lg:grid-cols-3">
+              <form
+                onSubmit={handleCreateTask}
+                className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-2"
+              >
+                <div className="flex items-center gap-2 text-sm font-semibold">
+                  <Plus className="h-4 w-4 text-indigo-600" />
+                  Добавить задачу в текущий проект
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                      Название задачи
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Например: Сверстать программу конференции"
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                      Исполнитель
+                    </label>
+                    <select
+                      value={assigneeId}
+                      onChange={(e) => setAssigneeId(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                    >
+                      {users.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                      Дата начала
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={startDate}
+                      onChange={(e) => setStartDate(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                      Длительность (рабочих дней)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={365}
+                      required
+                      value={durationWorkdays}
+                      onChange={(e) => setDurationWorkdays(Number(e.target.value))}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                      Жёсткий дедлайн (опционально)
+                    </label>
+                    <input
+                      type="date"
+                      value={hardDeadline}
+                      onChange={(e) => setHardDeadline(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                      Трек / направление
+                    </label>
+                    <input
+                      type="text"
+                      value={track}
+                      onChange={(e) => setTrack(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    />
+                  </div>
+                </div>
+
+                {/* Выбор нескольких предшественников (N -> 1) */}
+                <div>
+                  <span className="mb-1.5 block text-xs font-medium text-slate-600">
+                    Зависит от задач (можно выбрать несколько — связь N → 1):
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {currentProject.tasks.map((t) => {
+                      const active = selectedDeps.includes(t.id);
+                      return (
+                        <button
+                          type="button"
+                          key={t.id}
+                          onClick={() => toggleDependency(t.id)}
+                          className={`rounded-full border px-3 py-1 text-xs transition ${
+                            active
+                              ? "border-indigo-600 bg-indigo-600 text-white"
+                              : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                          }`}
+                        >
+                          {t.title}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={isCritical}
+                      onChange={(e) => setIsCritical(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 text-red-600"
+                    />
+                    Критическая задача (длительность не сжимается автоматически)
+                  </label>
+
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    Добавить и пересчитать
+                  </button>
+                </div>
+              </form>
+
+              {/* Разворачивание типового паттерна */}
+              <form
+                onSubmit={handleInstantiateTemplate}
+                className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-xs"
+              >
+                <div className="flex items-center gap-2 text-sm font-semibold">
+                  <CopyPlus className="h-4 w-4 text-emerald-600" />
+                  Развернуть паттерн на новые даты
+                </div>
+                <p className="text-xs text-slate-500">
+                  Клонирует цепочку зависимостей на новый цикл (например, следующую конференцию) с
+                  учётом производственного календаря.
+                </p>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">Шаблон</label>
+                  <select
+                    value={tplId}
+                    onChange={(e) => setTplId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    {templates.map((tpl) => (
+                      <option key={tpl.id} value={tpl.id}>
+                        {tpl.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    Название нового проекта
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={tplProjectName}
+                    onChange={(e) => setTplProjectName(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    Дата старта нового цикла
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={tplStartDate}
+                    onChange={(e) => setTplStartDate(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="w-full rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  Создать проект из шаблона
                 </button>
-              </div>
-            </form>
+              </form>
+            </div>
           </div>
+        )}
 
-          {/* ДИАГРАММА */}
-          <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
-            <h3 className="text-lg font-semibold mb-4">Диаграмма Ганта</h3>
-            {filteredTasks.length === 0 ? (
-              <div className="text-center py-12 text-slate-400">Нет задач для отображения</div>
+        {/* ВКЛАДКА 2: ЧТО НАЗНАЧЕНО МНЕ (ПО ВСЕМ ПРОЕКТАМ) */}
+        {activeTab === "my_tasks" && (
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+            <h2 className="mb-1 text-base font-semibold">
+              Персональный план: {userNameById.get(currentUserId) ?? currentUserId}
+            </h2>
+            <p className="mb-4 text-xs text-slate-500">
+              Единый список задач по всем проектам, где вы назначены исполнителем.
+            </p>
+
+            {myTasks.length === 0 ? (
+              <p className="py-6 text-center text-sm text-slate-500">
+                На выбранного пользователя пока не назначено ни одной задачи.
+              </p>
             ) : (
-              <div className="border border-slate-100 rounded-xl overflow-x-auto">
-                <Gantt tasks={ganttTasks} viewMode={ViewMode.Day} locale="ru" />
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2">Проект</th>
+                      <th className="px-3 py-2">Задача</th>
+                      <th className="px-3 py-2">Сроки</th>
+                      <th className="px-3 py-2">Статус</th>
+                      <th className="px-3 py-2">Действие</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {myTasks.map((t) => (
+                      <tr key={t.id}>
+                        <td className="px-3 py-2.5 font-medium text-slate-600">{t.projectName}</td>
+                        <td className="px-3 py-2.5 font-semibold">{t.title}</td>
+                        <td className="px-3 py-2.5">
+                          {t.startDate} — {t.endDate} ({t.durationWorkdays} раб. дн.)
+                        </td>
+                        <td className="px-3 py-2.5">{STATUS_LABELS[t.status]}</td>
+                        <td className="px-3 py-2.5">
+                          {t.status !== "done" && t.status !== "pending_review" && (
+                            <button
+                              onClick={() =>
+                                handleStatusChange(t.projectId, t.id, "pending_review")
+                              }
+                              className="rounded bg-amber-500 px-2.5 py-1 text-xs font-medium text-white hover:bg-amber-600"
+                            >
+                              Сообщить о готовности
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>
+        )}
 
-          {/* СПИСОК ЗАДАЧ */}
-          <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden mb-8">
-            <div className="px-6 py-4 border-b border-slate-100 bg-slate-50/50">
-              <h3 className="font-semibold text-slate-800">Список задач</h3>
-            </div>
-            <ul className="divide-y divide-slate-100">
-              {filteredTasks.map(task => (
-                <li key={task.id} className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-slate-50 transition-colors">
+        {/* ВКЛАДКА 3: ПРОИЗВОДСТВЕННЫЙ КАЛЕНДАРЬ */}
+        {activeTab === "calendar" && activeCalendar && (
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+            <h2 className="mb-1 text-base font-semibold">{activeCalendar.name}</h2>
+            <p className="mb-4 text-xs text-slate-500">
+              Эти даты автоматически исключаются при расчёте рабочих дней (выходные сб/вс,
+              новогодние праздники, студенческие каникулы, сессии).
+            </p>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {activeCalendar.exceptions.map((ex) => (
+                <div
+                  key={ex.id}
+                  className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                >
                   <div>
-                    <p className={`font-medium text-lg ${task.status === 'Выполнено' ? 'line-through text-slate-400' : 'text-slate-900'}`}>
-                      {task.title}
-                    </p>
-                    <div className="flex items-center gap-4 mt-1 text-sm text-slate-500">
-                      <span className="flex items-center gap-1"><User size={14}/> {task.assignee}</span>
-                      <span className="flex items-center gap-1"><Clock size={14}/> {task.duration} дн.</span>
-                      <span className="flex items-center gap-1"><CalendarDays size={14}/> {task.startDate}</span>
+                    <div className="font-semibold text-slate-800">{ex.label}</div>
+                    <div className="text-[11px] text-slate-500">
+                      Категория: {ex.type} • Для: {ex.audience ?? "all"}
                     </div>
                   </div>
-                  <div className="flex items-center gap-3">
-                    <span className={`px-3 py-1 rounded-full text-xs font-medium ${task.status === 'Выполнено' ? 'bg-slate-100 text-slate-500' : 'bg-blue-50 text-blue-700'}`}>
-                      {task.status}
+                  <span className="rounded bg-white px-2 py-1 font-mono font-semibold text-slate-700">
+                    {ex.date}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* ВКЛАДКА 4: ИСТОРИЯ ИЗМЕНЕНИЙ */}
+        {activeTab === "audit" && currentProject && (
+          <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+            <h2 className="mb-1 text-base font-semibold">
+              Журнал изменений проекта «{currentProject.name}»
+            </h2>
+            <p className="mb-4 text-xs text-slate-500">
+              Фиксирует создание задач, каскадные пересчёты, передачу на проверку, закрытие и
+              разворачивание шаблонов.
+            </p>
+            <ul className="space-y-2 text-xs">
+              {currentProject.auditLog.map((entry) => (
+                <li
+                  key={entry.id}
+                  className="flex flex-wrap items-baseline justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2"
+                >
+                  <div>
+                    <span className="mr-2 rounded bg-slate-200 px-1.5 py-0.5 font-mono text-[10px] font-semibold">
+                      {entry.action}
                     </span>
-                    {task.status !== "Выполнено" && currentTab === "all" && (
-                      <button onClick={() => markAsDone(task.id)} className="flex items-center gap-1 bg-white border border-slate-200 text-slate-700 text-sm px-3 py-1.5 rounded-lg hover:bg-slate-50 transition-colors shadow-sm">
-                        <CheckCircle2 size={16} className="text-emerald-500"/> Завершить
-                      </button>
-                    )}
+                    <span className="font-semibold text-slate-800">{entry.actorName}:</span>{" "}
+                    <span className="text-slate-700">{entry.details}</span>
                   </div>
+                  <span className="font-mono text-[11px] text-slate-400">
+                    {new Date(entry.timestamp).toLocaleString("ru-RU")}
+                  </span>
                 </li>
               ))}
             </ul>
           </div>
-
-        </div>
+        )}
       </main>
     </div>
   );
